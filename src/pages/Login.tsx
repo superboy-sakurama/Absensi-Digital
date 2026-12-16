@@ -10,7 +10,15 @@ import { Activity } from 'lucide-react';
 import FingerprintJS from '@fingerprintjs/fingerprintjs';
 
 export default function Login() {
-  const [view, setView] = useState<'login' | 'register' | 'forgot'>('login');
+  const [view, setView] = useState<'login' | 'register' | 'forgot' | 'setup'>('login');
+  const [needsAdminSetup, setNeedsAdminSetup] = useState(false);
+
+  // First-run Admin setup state
+  const [setupNip, setSetupNip] = useState('');
+  const [setupName, setSetupName] = useState('');
+  const [setupEmail, setSetupEmail] = useState('');
+  const [setupPassword, setSetupPassword] = useState('');
+  const [setupConfirmPassword, setSetupConfirmPassword] = useState('');
   
   // Login state
   const [nip, setNip] = useState('');
@@ -94,6 +102,22 @@ export default function Login() {
       }
     };
     fetchUnitsAndLocations();
+
+    const checkSetupStatus = async () => {
+      try {
+        const res = await fetch('/api/setup-status');
+        if (res.ok) {
+          const data = await res.json();
+          if (data.needsAdminSetup) {
+            setNeedsAdminSetup(true);
+            setView('setup');
+          }
+        }
+      } catch (error) {
+        console.error('Failed to check setup status:', error);
+      }
+    };
+    checkSetupStatus();
   }, [navigate]);
 
   const generateDeviceId = async () => {
@@ -234,6 +258,49 @@ export default function Login() {
     }
   };
 
+  const handleSetupAdmin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (setupPassword !== setupConfirmPassword) {
+      toast.error('Konfirmasi kata sandi tidak cocok');
+      return;
+    }
+    if (setupPassword.length < 6) {
+      toast.error('Kata sandi minimal 6 karakter');
+      return;
+    }
+    setLoading(true);
+    try {
+      const response = await fetch('/api/setup-admin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          nip: setupNip,
+          name: setupName,
+          email: setupEmail,
+          password: setupPassword,
+        }),
+      });
+      const data = await response.json();
+      if (data.success) {
+        toast.success(data.message || 'Akun Superadmin awal berhasil dibuat');
+        setNeedsAdminSetup(false);
+        setNip(setupNip);
+        setSetupNip('');
+        setSetupName('');
+        setSetupEmail('');
+        setSetupPassword('');
+        setSetupConfirmPassword('');
+        setView('login');
+      } else {
+        toast.error(data.message || 'Gagal membuat akun Superadmin');
+      }
+    } catch (error) {
+      toast.error('Terjadi kesalahan server');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   return (
     <div className="min-h-screen flex flex-col items-center justify-center bg-slate-50 dark:bg-slate-950 p-4">
       <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl shadow-xl border border-slate-100 dark:border-slate-800 p-8">
@@ -248,12 +315,103 @@ export default function Login() {
             )}
           </div>
           <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-50 text-center">
-            {view === 'login' ? `Welcome To ${appName}` : view === 'register' ? 'Buat Akun Baru' : 'Lupa Kata Sandi'}
+            {view === 'setup'
+              ? 'Pengaturan Awal Admin'
+              : view === 'login'
+                ? `Welcome To ${appName}`
+                : view === 'register'
+                  ? 'Buat Akun Baru'
+                  : 'Lupa Kata Sandi'}
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400 text-center mt-2">
-            {view === 'login' ? 'Masuk untuk mengakses dasbor Anda' : view === 'register' ? 'Daftar untuk mulai menggunakan aplikasi' : 'Masukkan email untuk mereset kata sandi Anda'}
+            {view === 'setup'
+              ? 'Buat akun Superadmin pertama karena belum ada akun admin di server atau environment (.env)'
+              : view === 'login'
+                ? 'Masuk untuk mengakses dasbor Anda'
+                : view === 'register'
+                  ? 'Daftar untuk mulai menggunakan aplikasi'
+                  : 'Masukkan email untuk mereset kata sandi Anda'}
           </p>
         </div>
+
+        {view === 'setup' && needsAdminSetup && (
+          <form onSubmit={handleSetupAdmin} className="space-y-4">
+            <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-300">
+              Anda juga dapat mengatur akun ini melalui environment variable <code className="font-mono">ADMIN_NIP</code> &amp; <code className="font-mono">ADMIN_PASSWORD</code> di file <code className="font-mono">.env</code> / Vercel.
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="setupNip">NIP / Username Admin</Label>
+              <Input
+                id="setupNip"
+                type="text"
+                placeholder="Masukkan NIP atau ID Admin"
+                value={setupNip}
+                onChange={(e) => setSetupNip(e.target.value)}
+                required
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="setupName">Nama Lengkap</Label>
+              <Input
+                id="setupName"
+                type="text"
+                placeholder="Nama Superadmin"
+                value={setupName}
+                onChange={(e) => setSetupName(e.target.value)}
+                required
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="setupEmail">Email (Opsional)</Label>
+              <Input
+                id="setupEmail"
+                type="email"
+                placeholder="admin@instansi.com"
+                value={setupEmail}
+                onChange={(e) => setSetupEmail(e.target.value)}
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="setupPassword">Kata Sandi</Label>
+              <Input
+                id="setupPassword"
+                type="password"
+                placeholder="Minimal 6 karakter"
+                value={setupPassword}
+                onChange={(e) => setSetupPassword(e.target.value)}
+                required
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="setupConfirmPassword">Konfirmasi Kata Sandi</Label>
+              <Input
+                id="setupConfirmPassword"
+                type="password"
+                placeholder="Ulangi kata sandi"
+                value={setupConfirmPassword}
+                onChange={(e) => setSetupConfirmPassword(e.target.value)}
+                required
+              />
+            </div>
+            <Button
+              type="submit"
+              className="w-full bg-emerald-600 hover:bg-emerald-700 text-white py-6 rounded-xl text-md font-semibold mt-2"
+              disabled={loading}
+            >
+              {loading ? 'Menyimpan...' : 'Simpan & Aktifkan Admin'}
+            </Button>
+            <div className="text-center text-sm text-slate-600 dark:text-slate-400">
+              Sudah mengatur lewat .env?{' '}
+              <button
+                type="button"
+                onClick={() => setView('login')}
+                className="font-semibold text-emerald-600 hover:text-emerald-500 dark:text-emerald-400"
+              >
+                Kembali ke Login
+              </button>
+            </div>
+          </form>
+        )}
 
         {view === 'login' && (
           <form onSubmit={handleLogin} className="space-y-5">

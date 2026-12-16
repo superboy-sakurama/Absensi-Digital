@@ -32,6 +32,8 @@ export default function AdminEmployees() {
   const [newEmpGender, setNewEmpGender] = useState("");
   const [newEmpCluster, setNewEmpCluster] = useState("");
   const [newEmpUnit, setNewEmpUnit] = useState("");
+  const [newEmpPassword, setNewEmpPassword] = useState("");
+  const [hasDefaultEmployeePassword, setHasDefaultEmployeePassword] = useState(false);
   const [isBulkUploadOpen, setIsBulkUploadOpen] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
 
@@ -121,14 +123,12 @@ export default function AdminEmployees() {
           if (data.length > 0) {
             setAdmins(data);
           } else {
-            // Fallback to local storage or mock
+            // Fallback to local storage
             const savedAdmins = localStorage.getItem('adminsData');
             if (savedAdmins) {
               setAdmins(JSON.parse(savedAdmins));
             } else {
-              setAdmins([
-                { id: "1", name: "Super Admin", nip: "000000", email: "super@admin.com", phone: "081234567890", group: "Superadmin", isActive: true, access: ["Absensi", "Master Data", "Sistem"] }
-              ]);
+              setAdmins([]);
             }
           }
         }
@@ -138,13 +138,24 @@ export default function AdminEmployees() {
         if (savedAdmins) {
           setAdmins(JSON.parse(savedAdmins));
         } else {
-          setAdmins([
-            { id: "1", name: "Super Admin", nip: "000000", email: "super@admin.com", phone: "081234567890", group: "Superadmin", isActive: true, access: ["Absensi", "Master Data", "Sistem"] }
-          ]);
+          setAdmins([]);
         }
       }
     };
     fetchAdmins();
+
+    const fetchSetupStatus = async () => {
+      try {
+        const res = await fetch('/api/setup-status');
+        if (res.ok) {
+          const data = await res.json();
+          setHasDefaultEmployeePassword(!!data.hasDefaultEmployeePassword);
+        }
+      } catch (error) {
+        console.error('Failed to fetch setup status:', error);
+      }
+    };
+    fetchSetupStatus();
 
     // Fetch units from API
     const fetchUnits = async () => {
@@ -208,8 +219,13 @@ export default function AdminEmployees() {
   }, []);
 
   const handleAddEmployee = async () => {
+    if (!newEmpPassword && !hasDefaultEmployeePassword) {
+      toast.error("Password karyawan wajib diisi (atau atur DEFAULT_EMPLOYEE_PASSWORD di .env)");
+      return;
+    }
+
     if (newEmpName && newEmpNip && newEmpOffice && newEmpEmail && newEmpGender && newEmpCluster && newEmpUnit) {
-      const newEmployee = {
+      const newEmployee: any = {
         id: Date.now().toString(),
         name: newEmpName,
         nip: newEmpNip,
@@ -219,8 +235,10 @@ export default function AdminEmployees() {
         gender: newEmpGender,
         cluster: newEmpCluster,
         unit: newEmpUnit,
-        password: "123456" // Default password
       };
+      if (newEmpPassword.trim()) {
+        newEmployee.password = newEmpPassword.trim();
+      }
       
       try {
         const response = await fetch('/api/employees', {
@@ -232,11 +250,16 @@ export default function AdminEmployees() {
         });
 
         if (response.ok) {
-          const updatedEmployees = [...employees, newEmployee];
+          const { password: _, ...safeEmployee } = newEmployee;
+          const updatedEmployees = [...employees, safeEmployee];
           setEmployees(updatedEmployees);
           localStorage.setItem('employeesData', JSON.stringify(updatedEmployees));
           
-          toast.success("Karyawan berhasil ditambahkan dengan password default: 123456");
+          toast.success(
+            newEmpPassword.trim()
+              ? "Karyawan berhasil ditambahkan dengan password yang ditentukan"
+              : "Karyawan berhasil ditambahkan dengan password default dari pengaturan server"
+          );
           
           setNewEmpName("");
           setNewEmpNip("");
@@ -246,9 +269,11 @@ export default function AdminEmployees() {
           setNewEmpGender("");
           setNewEmpCluster("");
           setNewEmpUnit("");
+          setNewEmpPassword("");
           setIsAddEmployeeOpen(false);
         } else {
-          toast.error("Gagal menambahkan karyawan ke server");
+          const errData = await response.json().catch(() => ({}));
+          toast.error(errData.message || "Gagal menambahkan karyawan ke server");
         }
       } catch (error) {
         console.error("Error adding employee:", error);
@@ -299,9 +324,9 @@ export default function AdminEmployees() {
 
   const downloadTemplate = () => {
     const wsData = [
-      ["Nama", "NIP", "Gender", "Klaster", "Unit", "Kantor", "Kantor2", "Email"],
-      ["Budi Santoso", "198001012005011001", "Laki-laki", "1", "Poli Umum", "Puskesmas Maju Jaya", "", "budi@example.com"],
-      ["Siti Aminah", "198502022010012002", "Perempuan", "2", "Poli Gigi", "Puskesmas Maju Jaya", "Pustu B", "siti@example.com"]
+      ["Nama", "NIP", "Gender", "Klaster", "Unit", "Kantor", "Kantor2", "Email", "Password"],
+      ["Budi Santoso", "198001012005011001", "Laki-laki", "1", "Poli Umum", "Puskesmas Maju Jaya", "", "budi@example.com", ""],
+      ["Siti Aminah", "198502022010012002", "Perempuan", "2", "Poli Gigi", "Puskesmas Maju Jaya", "Pustu B", "siti@example.com", ""]
     ];
 
     const ws = XLSX.utils.aoa_to_sheet(wsData);
@@ -315,7 +340,8 @@ export default function AdminEmployees() {
       { wch: 15 }, // Unit
       { wch: 25 }, // Kantor
       { wch: 25 }, // Kantor2
-      { wch: 25 }  // Email
+      { wch: 25 }, // Email
+      { wch: 20 }  // Password
     ];
 
     const wb = XLSX.utils.book_new();
@@ -338,7 +364,7 @@ export default function AdminEmployees() {
         const jsonData = XLSX.utils.sheet_to_json(worksheet) as any[];
 
         // Expected headers mapping (adjust as needed based on Excel format)
-        // name, nip, office, office2, email, gender, cluster, unit
+        // name, nip, office, office2, email, gender, cluster, unit, password
         const formattedEmployees = jsonData.map((row, index) => ({
           id: (Date.now() + index).toString(),
           name: row.Nama || row.name || "",
@@ -349,7 +375,7 @@ export default function AdminEmployees() {
           gender: row.Gender || row.gender || row["Jenis Kelamin"] || "",
           cluster: row.Klaster || row.cluster || "",
           unit: row.Unit || row.unit || "",
-          password: "123456"
+          password: row.Password || row.password ? String(row.Password || row.password) : ""
         })).filter(emp => emp.name && emp.nip);
 
         if (formattedEmployees.length === 0) {
@@ -822,7 +848,7 @@ export default function AdminEmployees() {
                           <li>Sangat disarankan memakai <strong>Format Template Excel</strong> di atas.</li>
                           <li>Pastikan kolom NIP diformat sebagai <kbd className="px-1 py-0.5 bg-emerald-100 rounded text-[10px]">Text</kbd> (atau awali dengan petik satu <code>'198...</code>) agar angkanya tidak terpotong.</li>
                           <li>File harus berekstensi .xlsx atau .xls</li>
-                          <li>Password default saat mengunggah karyawan akan diatur otomatis menjadi <strong>123456</strong>.</li>
+                          <li>Kolom <strong>Password</strong> bersifat opsional jika <code className="px-1 py-0.5 bg-emerald-100 rounded text-[10px]">DEFAULT_EMPLOYEE_PASSWORD</code> sudah diatur di server (.env).</li>
                         </ul>
                       </div>
                     </div>
@@ -941,8 +967,21 @@ export default function AdminEmployees() {
                         onChange={(e) => setNewEmpEmail(e.target.value)}
                       />
                     </div>
-                    <div className="p-3 bg-amber-50 text-amber-800 text-sm rounded-md border border-amber-200">
-                      <strong>Catatan:</strong> Password default untuk karyawan baru adalah <strong>123456</strong>
+                    <div className="space-y-2">
+                      <Label htmlFor="emp-password">
+                        Password {hasDefaultEmployeePassword ? '(Opsional)' : ''}
+                      </Label>
+                      <Input
+                        id="emp-password"
+                        type="password"
+                        placeholder={
+                          hasDefaultEmployeePassword
+                            ? "Kosongkan untuk gunakan DEFAULT_EMPLOYEE_PASSWORD (.env)"
+                            : "Masukkan password awal karyawan"
+                        }
+                        value={newEmpPassword}
+                        onChange={(e) => setNewEmpPassword(e.target.value)}
+                      />
                     </div>
                   </div>
                   <DialogFooter>

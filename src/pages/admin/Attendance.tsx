@@ -338,10 +338,7 @@ export default function AdminAttendance() {
     };
   }).filter(Boolean);
 
-  // Fallback to mock if empty for demonstration
-  const displayHarian = processedHarian.length > 0 ? processedHarian : [
-    { nama: "Admin User", nip: "123456", kantor: "Kantor Induk", shift: "Pagi", status: "Hadir", jamMasuk: "07:45", jamKeluar: "-", keterangan: "-" }
-  ];
+  const displayHarian = processedHarian;
 
   // Process attendance data for Bulanan
 
@@ -473,10 +470,7 @@ export default function AdminAttendance() {
     };
   });
 
-  const displayBulanan = bulananData.length > 0 ? bulananData : [
-    { nama: "Admin User", nip: "123456", totalHours: "120 jam", attendance: { [firstDayOfMonth]: "M", [format(new Date(today.getFullYear(), today.getMonth(), 2), 'yyyy-MM-dd')]: "M", [format(new Date(today.getFullYear(), today.getMonth(), 3), 'yyyy-MM-dd')]: "S" } },
-    { nama: "Regular User", nip: "654321", totalHours: "105 jam", attendance: { [firstDayOfMonth]: "M", [format(new Date(today.getFullYear(), today.getMonth(), 2), 'yyyy-MM-dd')]: "C", [format(new Date(today.getFullYear(), today.getMonth(), 3), 'yyyy-MM-dd')]: "M" } }
-  ];
+  const displayBulanan = bulananData;
 
   const getStatusColor = (status: string) => {
     switch (status) {

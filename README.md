@@ -113,6 +113,17 @@ Berikut rincian variabel konfigurasi yang tersedia di `.env`:
 | `VITE_GOOGLE_MAPS_API_KEY` | Opsional | API Key Google Maps untuk meningkatkan presisi peta lokasi kantor. |
 | `RESEND_API_KEY` | Opsional | API Key dari Resend ([resend.com](https://resend.com)) untuk pengiriman email reset password. |
 | `APP_URL` | Opsional | Alamat domain aplikasi (misal `https://absensi.domainanda.com`). |
+| `ADMIN_NIP` | **Wajib*** | NIP / Username untuk akun Superadmin awal (disimpan di server, bukan di kode). |
+| `ADMIN_PASSWORD` | **Wajib*** | Password untuk akun Superadmin awal (disimpan di server, bukan di kode). |
+| `ADMIN_NAME` | Opsional | Nama tampilan akun Superadmin awal (default: `Superadmin`). |
+| `ADMIN_EMAIL` | Opsional | Email akun Superadmin awal. |
+| `USER_NIP` | Opsional | NIP / Username untuk akun user/pegawai awal (jika ingin disiapkan lewat env). |
+| `USER_PASSWORD` | Opsional | Password untuk akun user/pegawai awal. |
+| `USER_NAME` | Opsional | Nama tampilan akun user/pegawai awal. |
+| `USER_EMAIL` | Opsional | Email akun user/pegawai awal. |
+| `DEFAULT_EMPLOYEE_PASSWORD` | Opsional | Password default saat admin menambah/import karyawan tanpa kolom password. |
+
+> *Catatan: Tidak ada akun admin/user yang ditanam di dalam source code. Jika `ADMIN_NIP` dan `ADMIN_PASSWORD` belum diisi dan belum ada admin di database/Spreadsheet, halaman login akan otomatis menampilkan form **Pengaturan Awal Admin** saat pertama kali dibuka.*
 
 ### Cara Mengatur Integrasi Google Sheets (Jika Menggunakan):
 1. Masuk ke [Google Cloud Console](https://console.cloud.google.com).
@@ -145,6 +156,12 @@ Aplikasi ini sudah dilengkapi konfigurasi bawaan `vercel.json` dan serverless ha
    - `GOOGLE_PRIVATE_KEY` = (paste seluruh teks private key termasuk `-----BEGIN PRIVATE KEY-----` dan `-----END PRIVATE KEY-----`)
    - `RESEND_API_KEY` = (jika menggunakan Resend)
    - `APP_URL` = `https://nama-proyek-anda.vercel.app` (atau biarkan kosong, Vercel akan otomatis mendeteksi)
+   - `ADMIN_NIP` = (NIP/username Superadmin awal pilihan Anda)
+   - `ADMIN_PASSWORD` = (password Superadmin awal yang kuat)
+   - `ADMIN_NAME` = (nama Superadmin, opsional)
+   - `ADMIN_EMAIL` = (email Superadmin, opsional)
+   - `USER_NIP` & `USER_PASSWORD` = (opsional, jika ingin menyiapkan akun user awal lewat env)
+   - `DEFAULT_EMPLOYEE_PASSWORD` = (opsional, password default saat menambah/import karyawan)
 6. Klik tombol **Deploy**.
 7. Tunggu 1-2 menit hingga proses build selesai. Setelah selesai, aplikasi Anda sudah online dan dapat diakses publik melalui domain Vercel yang diberikan.
 

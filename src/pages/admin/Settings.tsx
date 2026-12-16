@@ -181,21 +181,37 @@ export default function AdminSettings() {
   };
 
   const handleExportUsers = async () => {
-    const workbook = new ExcelJS.Workbook();
-    const worksheet = workbook.addWorksheet('Data User');
-    worksheet.addRow(['ID', 'Nama', 'Email', 'Role']);
-    worksheet.addRow(['1', 'Admin User', 'admin@puskesmas.com', 'Admin']);
-    worksheet.addRow(['2', 'Regular User', 'user@puskesmas.com', 'User']);
-    
-    const buffer = await workbook.xlsx.writeBuffer();
-    const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-    const url = window.URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `Data_User_${format(getServerTime(), 'yyyy-MM-dd')}.xlsx`;
-    a.click();
-    window.URL.revokeObjectURL(url);
-    toast.success("Data User berhasil diekspor!");
+    try {
+      const [adminsRes, empRes] = await Promise.all([
+        fetch('/api/admins'),
+        fetch('/api/employees')
+      ]);
+      const adminsList = adminsRes.ok ? await adminsRes.json() : [];
+      const empList = empRes.ok ? await empRes.json() : [];
+
+      const workbook = new ExcelJS.Workbook();
+      const worksheet = workbook.addWorksheet('Data User');
+      worksheet.addRow(['ID', 'NIP', 'Nama', 'Email', 'Role']);
+      adminsList.forEach((a: any) => {
+        worksheet.addRow([a.id || '', a.nip || '', a.name || '', a.email || '', a.group || 'Admin']);
+      });
+      empList.forEach((e: any) => {
+        worksheet.addRow([e.id || '', e.nip || '', e.name || '', e.email || '', 'User']);
+      });
+
+      const buffer = await workbook.xlsx.writeBuffer();
+      const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `Data_User_${format(getServerTime(), 'yyyy-MM-dd')}.xlsx`;
+      a.click();
+      window.URL.revokeObjectURL(url);
+      toast.success("Data User berhasil diekspor!");
+    } catch (error) {
+      console.error('Error exporting users:', error);
+      toast.error("Gagal mengekspor data user");
+    }
   };
 
   const handleExportAbsensi = async () => {
