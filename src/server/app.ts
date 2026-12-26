@@ -2503,21 +2503,166 @@ apiRouter.delete('/holidays/:id', async (req: Request, res: Response) => {
   res.json({ success: true });
 });
 
-// --- Settings API ---
-apiRouter.get('/settings', async (_req: Request, res: Response) => {
+// --- Branding, Dynamic Manifest & Settings API ---
+const INTERNAL_ICON_KEYS = ['pwaIcon180', 'pwaIcon192', 'pwaIcon512', 'pwaIconMaskable512'] as const;
+const SHEET_CHUNK_SIZE = 42000;
+const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp']);
+
+function computeShortName(appName?: string): string {
+  const clean = (appName || '').trim();
+  if (!clean) return 'Absensi';
+  if (clean.length <= 12) return clean;
+  const sliced = clean.slice(0, 12);
+  const lastSpace = sliced.lastIndexOf(' ');
+  if (lastSpace >= 4) {
+    return sliced.slice(0, lastSpace).trim();
+  }
+  return sliced.trim();
+}
+
+function isInternalSettingKey(key: string): boolean {
+  if (!key) return false;
+  return INTERNAL_ICON_KEYS.some(base => key === base || key.startsWith(`${base}__`));
+}
+
+function isSafeImageUrl(url: string): boolean {
+  const trimmed = (url || '').trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('/')) return true;
+  if (/^https?:\/\//i.test(trimmed)) return true;
+  if (/^data:image\/(png|jpeg|jpg|webp);base64,/i.test(trimmed)) return true;
+  return false;
+}
+
+function parseSafeImageDataUrl(dataUrl?: string): { mimeType: string; buffer: Buffer } | null {
+  if (typeof dataUrl !== 'string') return null;
+  const match = dataUrl.trim().match(/^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=\s]+)$/i);
+  if (!match) return null;
+  const rawMime = match[1].toLowerCase();
+  const mimeType = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
+  if (!ALLOWED_IMAGE_MIMES.has(mimeType)) return null;
+  try {
+    const buffer = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
+    if (buffer.length === 0) return null;
+    return { mimeType, buffer };
+  } catch {
+    return null;
+  }
+}
+
+function detectImageMeta(buffer: Buffer, fallbackMime: string): { mimeType: string; width: number; height: number } {
+  // Check PNG signature & IHDR
+  if (
+    buffer.length >= 24 &&
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47
+  ) {
+    const width = buffer.readUInt32BE(16);
+    const height = buffer.readUInt32BE(20);
+    return { mimeType: 'image/png', width, height };
+  }
+
+  // Check JPEG SOF markers
+  if (buffer.length >= 4 && buffer[0] === 0xff && buffer[1] === 0xd8) {
+    let offset = 2;
+    while (offset + 9 < buffer.length) {
+      if (buffer[offset] !== 0xff) break;
+      const marker = buffer[offset + 1];
+      const len = buffer.readUInt16BE(offset + 2);
+      if (marker === 0xc0 || marker === 0xc2) {
+        const height = buffer.readUInt16BE(offset + 5);
+        const width = buffer.readUInt16BE(offset + 7);
+        return { mimeType: 'image/jpeg', width, height };
+      }
+      if (len < 2) break;
+      offset += 2 + len;
+    }
+    return { mimeType: 'image/jpeg', width: 0, height: 0 };
+  }
+
+  return { mimeType: fallbackMime, width: 0, height: 0 };
+}
+
+function readChunkedSetting(rawSettings: Record<string, any>, key: string): string {
+  const direct = rawSettings[key];
+  if (typeof direct === 'string' && direct.length > 0) {
+    return direct;
+  }
+  const meta = rawSettings[`${key}__meta`];
+  if (meta && typeof meta === 'object' && typeof meta.chunks === 'number' && meta.chunks > 0) {
+    let joined = '';
+    for (let i = 0; i < meta.chunks; i++) {
+      const part = rawSettings[`${key}__chunk_${i}`];
+      if (typeof part !== 'string') return '';
+      joined += part;
+    }
+    return joined;
+  }
+  return '';
+}
+
+async function upsertSettingRow(sheet: any, rows: any[], key: string, valueStr: string): Promise<void> {
+  const existingRow = rows.find(r => r.get('key') === key);
+  if (existingRow) {
+    existingRow.set('value', valueStr);
+    await existingRow.save();
+  } else {
+    const created = await sheet.addRow({ key, value: valueStr });
+    rows.push(created);
+  }
+}
+
+async function deleteSettingRowsByPrefix(rows: any[], baseKey: string, exactOnly = false): Promise<void> {
+  const toDelete = rows.filter(r => {
+    const k = String(r.get('key') || '');
+    if (exactOnly) return k === baseKey;
+    return k === baseKey || k.startsWith(`${baseKey}__`);
+  });
+  for (const row of toDelete) {
+    await row.delete();
+    const idx = rows.indexOf(row);
+    if (idx !== -1) rows.splice(idx, 1);
+  }
+}
+
+async function saveChunkedSettingToSheet(sheet: any, rows: any[], baseKey: string, valueStr: string): Promise<void> {
+  await deleteSettingRowsByPrefix(rows, baseKey, false);
+  if (!valueStr) return;
+
+  if (valueStr.length <= SHEET_CHUNK_SIZE) {
+    await upsertSettingRow(sheet, rows, baseKey, valueStr);
+    return;
+  }
+
+  const chunks: string[] = [];
+  for (let i = 0; i < valueStr.length; i += SHEET_CHUNK_SIZE) {
+    chunks.push(valueStr.slice(i, i + SHEET_CHUNK_SIZE));
+  }
+  await upsertSettingRow(sheet, rows, `${baseKey}__meta`, JSON.stringify({ chunks: chunks.length }));
+  for (let i = 0; i < chunks.length; i++) {
+    await upsertSettingRow(sheet, rows, `${baseKey}__chunk_${i}`, chunks[i]);
+  }
+}
+
+async function loadAllSettingsRaw(): Promise<Record<string, any>> {
   const doc = await getGoogleDoc();
   if (doc) {
     try {
-      const settingsPayload = await getCachedData('settings', async () => {
+      const settingsPayload = await getCachedData('settings_raw', async () => {
         const sheet = await getOrCreateSheet('Settings', ['key', 'value']);
         if (sheet) {
           const rows = await sheet.getRows();
-          const settings: any = {};
+          const settings: Record<string, any> = {};
           rows.forEach(row => {
+            const k = row.get('key');
+            const rawVal = row.get('value');
+            if (!k) return;
             try {
-              settings[row.get('key')] = JSON.parse(row.get('value'));
-            } catch (e) {
-              settings[row.get('key')] = row.get('value');
+              settings[k] = JSON.parse(rawVal);
+            } catch {
+              settings[k] = rawVal;
             }
           });
           return settings;
@@ -2525,18 +2670,302 @@ apiRouter.get('/settings', async (_req: Request, res: Response) => {
         return {};
       });
       if (Object.keys(settingsPayload).length > 0) {
-        return res.json(settingsPayload);
+        return settingsPayload;
       }
     } catch (error) {
       console.error('Error fetching settings from spreadsheet:', error);
     }
   }
-  res.json(db.settings);
+  return db.settings || {};
+}
+
+function getBrandingInfoFromRaw(rawSettings: Record<string, any>) {
+  const general = (rawSettings.generalSettings && typeof rawSettings.generalSettings === 'object')
+    ? rawSettings.generalSettings
+    : rawSettings;
+
+  const rawAppName = typeof general.appName === 'string' ? general.appName.trim() : '';
+  const appName = (rawAppName || 'Absensi Digital').slice(0, 80);
+  const shortName = computeShortName(appName);
+  const appLogo = typeof general.appLogo === 'string' && isSafeImageUrl(general.appLogo)
+    ? general.appLogo.trim()
+    : '';
+
+  const icon180 = readChunkedSetting(rawSettings, 'pwaIcon180');
+  const icon192 = readChunkedSetting(rawSettings, 'pwaIcon192');
+  const icon512 = readChunkedSetting(rawSettings, 'pwaIcon512');
+  const maskable512 = readChunkedSetting(rawSettings, 'pwaIconMaskable512');
+
+  const hashInput = [
+    appName,
+    appLogo.length > 128 ? `${appLogo.length}:${appLogo.slice(-64)}` : appLogo,
+    icon192.length > 64 ? `${icon192.length}:${icon192.slice(-32)}` : icon192,
+    icon512.length > 64 ? `${icon512.length}:${icon512.slice(-32)}` : icon512,
+    maskable512.length > 64 ? `${maskable512.length}:${maskable512.slice(-32)}` : maskable512,
+  ].join('|');
+
+  const version = crypto.createHash('sha1').update(hashInput).digest('hex').slice(0, 12);
+
+  return {
+    appName,
+    shortName,
+    appLogo,
+    icons: { icon180, icon192, icon512, maskable512 },
+    version,
+  };
+}
+
+function sanitizePublicSettings(rawSettings: Record<string, any>) {
+  const publicSettings: Record<string, any> = {};
+  Object.entries(rawSettings).forEach(([k, v]) => {
+    if (!isInternalSettingKey(k)) {
+      publicSettings[k] = v;
+    }
+  });
+  const branding = getBrandingInfoFromRaw(rawSettings);
+  publicSettings.brandingVersion = branding.version;
+  return publicSettings;
+}
+
+function resolveIconData(
+  branding: ReturnType<typeof getBrandingInfoFromRaw>,
+  requestedSize: number,
+  purpose: string
+): { mimeType: string; buffer: Buffer; width: number; height: number } | { redirectUrl: string } | null {
+  const candidates: string[] = [];
+  if (purpose === 'maskable') {
+    if (branding.icons.maskable512) candidates.push(branding.icons.maskable512);
+    if (branding.icons.icon512) candidates.push(branding.icons.icon512);
+  } else if (requestedSize <= 180) {
+    if (branding.icons.icon180) candidates.push(branding.icons.icon180);
+    if (branding.icons.icon192) candidates.push(branding.icons.icon192);
+    if (branding.icons.icon512) candidates.push(branding.icons.icon512);
+  } else if (requestedSize <= 192) {
+    if (branding.icons.icon192) candidates.push(branding.icons.icon192);
+    if (branding.icons.icon512) candidates.push(branding.icons.icon512);
+    if (branding.icons.icon180) candidates.push(branding.icons.icon180);
+  } else {
+    if (branding.icons.icon512) candidates.push(branding.icons.icon512);
+    if (branding.icons.icon192) candidates.push(branding.icons.icon192);
+    if (branding.icons.icon180) candidates.push(branding.icons.icon180);
+  }
+
+  if (branding.appLogo) {
+    candidates.push(branding.appLogo);
+  }
+
+  for (const candidate of candidates) {
+    const parsed = parseSafeImageDataUrl(candidate);
+    if (parsed) {
+      const meta = detectImageMeta(parsed.buffer, parsed.mimeType);
+      return {
+        mimeType: meta.mimeType,
+        buffer: parsed.buffer,
+        width: meta.width,
+        height: meta.height,
+      };
+    }
+    if (/^https?:\/\//i.test(candidate) || candidate.startsWith('/')) {
+      return { redirectUrl: candidate };
+    }
+  }
+
+  return null;
+}
+
+const handleManifestRequest = async (_req: Request, res: Response) => {
+  res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+  res.setHeader('Pragma', 'no-cache');
+
+  const rawSettings = await loadAllSettingsRaw();
+  const branding = getBrandingInfoFromRaw(rawSettings);
+  const v = encodeURIComponent(branding.version);
+
+  const manifestIcons: Array<{ src: string; sizes: string; type: string; purpose?: string }> = [];
+
+  const icon192Data = branding.icons.icon192 ? parseSafeImageDataUrl(branding.icons.icon192) : null;
+  const icon512Data = branding.icons.icon512 ? parseSafeImageDataUrl(branding.icons.icon512) : null;
+  const maskable512Data = branding.icons.maskable512 ? parseSafeImageDataUrl(branding.icons.maskable512) : null;
+
+  if (icon192Data) {
+    const meta = detectImageMeta(icon192Data.buffer, icon192Data.mimeType);
+    manifestIcons.push({
+      src: `/api/app-icon?size=192&v=${v}`,
+      sizes: meta.width && meta.height ? `${meta.width}x${meta.height}` : '192x192',
+      type: meta.mimeType,
+      purpose: 'any',
+    });
+  }
+
+  if (icon512Data) {
+    const meta = detectImageMeta(icon512Data.buffer, icon512Data.mimeType);
+    manifestIcons.push({
+      src: `/api/app-icon?size=512&v=${v}`,
+      sizes: meta.width && meta.height ? `${meta.width}x${meta.height}` : '512x512',
+      type: meta.mimeType,
+      purpose: 'any',
+    });
+  }
+
+  if (maskable512Data) {
+    const meta = detectImageMeta(maskable512Data.buffer, maskable512Data.mimeType);
+    manifestIcons.push({
+      src: `/api/app-icon?size=512&purpose=maskable&v=${v}`,
+      sizes: meta.width && meta.height ? `${meta.width}x${meta.height}` : '512x512',
+      type: meta.mimeType,
+      purpose: 'maskable',
+    });
+  }
+
+  // Fallback for legacy appLogo (saved before dedicated PWA icons were generated)
+  if (manifestIcons.length === 0 && branding.appLogo) {
+    const legacyData = parseSafeImageDataUrl(branding.appLogo);
+    if (legacyData) {
+      const meta = detectImageMeta(legacyData.buffer, legacyData.mimeType);
+      const sizeStr = meta.width && meta.height ? `${meta.width}x${meta.height}` : '192x192';
+      manifestIcons.push({
+        src: `/api/app-icon?size=192&v=${v}`,
+        sizes: sizeStr,
+        type: meta.mimeType,
+        purpose: 'any',
+      });
+    } else if (/^https?:\/\//i.test(branding.appLogo) || branding.appLogo.startsWith('/')) {
+      manifestIcons.push(
+        { src: branding.appLogo, sizes: '192x192', type: 'image/png', purpose: 'any' },
+        { src: branding.appLogo, sizes: '512x512', type: 'image/png', purpose: 'any' }
+      );
+    }
+  }
+
+  // Default static crisp PNG fallbacks
+  if (manifestIcons.length === 0) {
+    manifestIcons.push(
+      { src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+      { src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+      { src: '/pwa-maskable-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' }
+    );
+  }
+
+  res.json({
+    id: '/',
+    name: branding.appName,
+    short_name: branding.shortName,
+    description: 'Sistem Absensi Online Elegan Informatif Terkini',
+    start_url: '/',
+    scope: '/',
+    display: 'standalone',
+    theme_color: '#14b8a6',
+    background_color: '#ffffff',
+    icons: manifestIcons,
+  });
+};
+
+apiRouter.get('/manifest.webmanifest', handleManifestRequest);
+apiRouter.get('/manifest.json', handleManifestRequest);
+
+apiRouter.get('/app-icon', async (req: Request, res: Response) => {
+  const requestedSize = parseInt(String(req.query.size || '192'), 10) || 192;
+  const purpose = String(req.query.purpose || 'any').toLowerCase() === 'maskable' ? 'maskable' : 'any';
+  const requestedVersion = typeof req.query.v === 'string' ? req.query.v : '';
+
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+
+  const rawSettings = await loadAllSettingsRaw();
+  const branding = getBrandingInfoFromRaw(rawSettings);
+
+  if (requestedVersion && requestedVersion === branding.version) {
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+  } else {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+  }
+
+  const resolved = resolveIconData(branding, requestedSize, purpose);
+  if (resolved && 'buffer' in resolved) {
+    res.setHeader('Content-Type', resolved.mimeType);
+    return res.send(resolved.buffer);
+  }
+  if (resolved && 'redirectUrl' in resolved) {
+    return res.redirect(302, resolved.redirectUrl);
+  }
+
+  let staticFileName = 'pwa-192x192.png';
+  if (purpose === 'maskable') {
+    staticFileName = 'pwa-maskable-512x512.png';
+  } else if (requestedSize <= 180) {
+    staticFileName = 'apple-touch-icon.png';
+  } else if (requestedSize >= 512) {
+    staticFileName = 'pwa-512x512.png';
+  }
+
+  const candidatePaths = [
+    path.join(process.cwd(), 'public', staticFileName),
+    path.join(process.cwd(), 'dist', staticFileName),
+  ];
+  for (const filePath of candidatePaths) {
+    if (fs.existsSync(filePath)) {
+      res.setHeader('Content-Type', 'image/png');
+      return res.sendFile(filePath);
+    }
+  }
+
+  return res.redirect(302, `/${staticFileName}`);
+});
+
+apiRouter.get('/settings', async (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+  const rawSettings = await loadAllSettingsRaw();
+  res.json(sanitizePublicSettings(rawSettings));
 });
 
 apiRouter.post('/settings', async (req: Request, res: Response) => {
-  const { key, value } = req.body;
-  db.settings = { ...db.settings, [key]: value };
+  const { key, value, pwaIcons, clearPwaIcons } = req.body || {};
+
+  if (!key || typeof key !== 'string') {
+    return res.status(400).json({ success: false, message: 'Key pengaturan tidak valid' });
+  }
+
+  // Validate appLogo when saving generalSettings
+  if (key === 'generalSettings' && value && typeof value === 'object') {
+    if (typeof value.appLogo === 'string' && value.appLogo.trim() !== '' && !isSafeImageUrl(value.appLogo)) {
+      return res.status(400).json({ success: false, message: 'Format logo aplikasi tidak didukung. Gunakan PNG, JPG, atau WEBP.' });
+    }
+  }
+
+  // Validate optional generated PWA icons
+  const validatedIcons: Record<string, string> = {};
+  if (pwaIcons && typeof pwaIcons === 'object') {
+    const iconMap: Record<string, string> = {
+      icon180: 'pwaIcon180',
+      icon192: 'pwaIcon192',
+      icon512: 'pwaIcon512',
+      maskable512: 'pwaIconMaskable512',
+    };
+    for (const [srcField, targetKey] of Object.entries(iconMap)) {
+      const dataUrl = (pwaIcons as Record<string, unknown>)[srcField];
+      if (typeof dataUrl === 'string' && dataUrl.trim() !== '') {
+        if (dataUrl.length > 250000 || !parseSafeImageDataUrl(dataUrl)) {
+          return res.status(400).json({ success: false, message: 'Ukuran atau format icon aplikasi tidak valid.' });
+        }
+        validatedIcons[targetKey] = dataUrl.trim();
+      }
+    }
+  }
+
+  const nextSettings: Record<string, any> = { ...db.settings, [key]: value };
+  if (clearPwaIcons) {
+    for (const iconKey of INTERNAL_ICON_KEYS) {
+      delete nextSettings[iconKey];
+      Object.keys(nextSettings).forEach(k => {
+        if (k.startsWith(`${iconKey}__`)) delete nextSettings[k];
+      });
+    }
+  } else {
+    Object.entries(validatedIcons).forEach(([iconKey, dataUrl]) => {
+      nextSettings[iconKey] = dataUrl;
+    });
+  }
+  db.settings = nextSettings;
   persistFallbackDB();
 
   const doc = await getGoogleDoc();
@@ -2545,27 +2974,43 @@ apiRouter.post('/settings', async (req: Request, res: Response) => {
       const sheet = await getOrCreateSheet('Settings', ['key', 'value']);
       if (sheet) {
         const rows = await sheet.getRows();
-        const existingRow = rows.find(r => r.get('key') === key);
         let stringifiedValue = JSON.stringify(value);
         if (stringifiedValue.length > 45000) {
           console.warn(`Settings value for ${key} is very large (${stringifiedValue.length} chars). Truncating for Google Sheets cell safety.`);
           stringifiedValue = stringifiedValue.substring(0, 45000);
         }
 
-        if (existingRow) {
-          existingRow.set('value', stringifiedValue);
-          await existingRow.save();
+        await upsertSettingRow(sheet, rows, key, stringifiedValue);
+
+        if (clearPwaIcons) {
+          for (const iconKey of INTERNAL_ICON_KEYS) {
+            await deleteSettingRowsByPrefix(rows, iconKey, false);
+          }
         } else {
-          await sheet.addRow({ key, value: stringifiedValue });
+          for (const [iconKey, dataUrl] of Object.entries(validatedIcons)) {
+            await saveChunkedSettingToSheet(sheet, rows, iconKey, dataUrl);
+          }
         }
+
         delete cache['settings'];
+        delete cache['settings_raw'];
       }
     } catch (error) {
       console.error('Error saving settings to spreadsheet:', error);
       return res.status(500).json({ success: false, message: 'Gagal menyimpan ke spreadsheet. Mungkin ukuran data terlalu besar (misal: gambar logo).' });
     }
+  } else {
+    delete cache['settings'];
+    delete cache['settings_raw'];
   }
-  res.json({ success: true, message: 'Pengaturan berhasil disimpan' });
+
+  const freshRaw = await loadAllSettingsRaw();
+  const branding = getBrandingInfoFromRaw(freshRaw);
+  res.json({
+    success: true,
+    message: 'Pengaturan berhasil disimpan',
+    brandingVersion: branding.version,
+  });
 });
 
 // Mount the API Router on both '/api' and '/' for bulletproof Vercel routing

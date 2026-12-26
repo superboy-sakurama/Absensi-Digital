@@ -13,6 +13,7 @@ import {
   DropdownMenuGroup,
 } from "@/components/ui/dropdown-menu";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { BRANDING_UPDATED_EVENT, BrandingUpdateDetail } from '@/lib/branding';
 
 export default function AdminLayout() {
   const location = useLocation();
@@ -33,7 +34,7 @@ export default function AdminLayout() {
         if (setRes.ok) {
           const data = await setRes.json();
           if (data.generalSettings?.appName) setAppName(data.generalSettings.appName);
-          if (data.generalSettings?.appLogo) setAppLogo(data.generalSettings.appLogo);
+          setAppLogo(data.generalSettings?.appLogo || "");
         }
 
         if (attRes.ok) {
@@ -47,9 +48,24 @@ export default function AdminLayout() {
     };
     fetchSettings();
 
+    const handleBrandingUpdated = (e: Event) => {
+      const detail = (e as CustomEvent<BrandingUpdateDetail>).detail;
+      if (!detail) return;
+      if (typeof detail.appName === 'string' && detail.appName.trim()) {
+        setAppName(detail.appName.trim());
+      }
+      if (typeof detail.appLogo === 'string') {
+        setAppLogo(detail.appLogo);
+      }
+    };
+    window.addEventListener(BRANDING_UPDATED_EVENT, handleBrandingUpdated);
+
     // Refresh count every 30 seconds
     const interval = setInterval(fetchSettings, 30000);
-    return () => clearInterval(interval);
+    return () => {
+      window.removeEventListener(BRANDING_UPDATED_EVENT, handleBrandingUpdated);
+      clearInterval(interval);
+    };
   }, []);
 
   const handleLogout = () => {

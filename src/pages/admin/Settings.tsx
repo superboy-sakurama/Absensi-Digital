@@ -8,8 +8,15 @@ import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "sonner";
 import ExcelJS from 'exceljs';
-import { FileSpreadsheet, CheckCircle2, XCircle, RefreshCw, AlertCircle, ExternalLink, Database, ShieldCheck } from "lucide-react";
+import { FileSpreadsheet, CheckCircle2, XCircle, RefreshCw, AlertCircle, ExternalLink, Database, ShieldCheck, Trash2, Smartphone } from "lucide-react";
 import { format } from 'date-fns';
+import {
+  GeneratedPwaIcons,
+  computeShortName,
+  emitBrandingUpdated,
+  generateBrandingAssetsFromImage,
+  syncDocumentBranding,
+} from '@/lib/branding';
 
 export default function AdminSettings() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -30,6 +37,10 @@ export default function AdminSettings() {
     mainLocation: "-7.250445, 112.768845"
   });
   const [isSavingGeneral, setIsSavingGeneral] = useState(false);
+  const [isProcessingLogo, setIsProcessingLogo] = useState(false);
+  const [pendingPwaIcons, setPendingPwaIcons] = useState<GeneratedPwaIcons | null>(null);
+  const [logoCleared, setLogoCleared] = useState(false);
+  const [brandingVersion, setBrandingVersion] = useState<string | undefined>(undefined);
 
   // State for Absensi Settings
   const [absensiSettings, setAbsensiSettings] = useState({
@@ -106,6 +117,7 @@ export default function AdminSettings() {
         if (response.ok) {
           const data = await response.json();
           if (data.generalSettings) setGeneralSettings(prev => ({ ...prev, ...data.generalSettings }));
+          if (data.brandingVersion) setBrandingVersion(data.brandingVersion);
           if (data.absensiSettings) setAbsensiSettings(prev => ({ ...prev, ...data.absensiSettings }));
           if (data.leaveSettings) setLeaveSettings(prev => ({ ...prev, ...data.leaveSettings }));
         }
@@ -145,31 +157,76 @@ export default function AdminSettings() {
     setLeaveSettings(prev => ({ ...prev, [id]: value }));
   };
 
-  const saveSetting = async (key: string, value: any, setSaving: (val: boolean) => void, successMessage: string) => {
+  const saveSetting = async (
+    key: string,
+    value: any,
+    setSaving: (val: boolean) => void,
+    successMessage: string,
+    extraPayload?: Record<string, any>
+  ) => {
     setSaving(true);
     try {
       const response = await fetch('/api/settings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ key, value })
+        body: JSON.stringify({ key, value, ...(extraPayload || {}) })
       });
       const data = await response.json();
       if (response.ok && data.success !== false) {
         localStorage.setItem(key, JSON.stringify(value));
         toast.success(successMessage);
+        return data;
       } else {
         toast.error(data.message || "Gagal menyimpan pengaturan ke server");
+        return null;
       }
     } catch (error) {
       console.error(`Error saving ${key}:`, error);
       toast.error("Terjadi kesalahan jaringan");
+      return null;
     } finally {
       setSaving(false);
     }
   };
 
-  const handleSaveGeneral = () => {
-    saveSetting('generalSettings', generalSettings, setIsSavingGeneral, "Pengaturan Umum berhasil disimpan!");
+  const handleSaveGeneral = async () => {
+    let iconsToSend = pendingPwaIcons;
+
+    // Ensure existing legacy logo also gets proper 180/192/512/maskable icons when saving
+    if (!logoCleared && !iconsToSend && generalSettings.appLogo && generalSettings.appLogo.startsWith('data:image/')) {
+      try {
+        const generated = await generateBrandingAssetsFromImage(generalSettings.appLogo);
+        iconsToSend = generated.pwaIcons;
+      } catch (err) {
+        console.warn('Could not regenerate PWA icons from existing logo:', err);
+      }
+    }
+
+    const resData = await saveSetting(
+      'generalSettings',
+      generalSettings,
+      setIsSavingGeneral,
+      "Pengaturan Umum, nama, dan icon aplikasi berhasil disimpan!",
+      logoCleared
+        ? { clearPwaIcons: true }
+        : iconsToSend
+          ? { pwaIcons: iconsToSend }
+          : undefined
+    );
+
+    if (resData) {
+      const nextVersion = resData.brandingVersion as string | undefined;
+      setBrandingVersion(nextVersion);
+      setPendingPwaIcons(null);
+      setLogoCleared(false);
+      const detail = {
+        appName: generalSettings.appName,
+        appLogo: generalSettings.appLogo,
+        brandingVersion: nextVersion,
+      };
+      syncDocumentBranding(detail);
+      emitBrandingUpdated(detail);
+    }
   };
 
   const handleSaveAbsensi = () => {
@@ -261,60 +318,99 @@ export default function AdminSettings() {
             <CardContent className="space-y-4">
               <div className="grid gap-2">
                 <Label htmlFor="appName">Nama Aplikasi</Label>
-                <Input id="appName" value={generalSettings.appName} onChange={handleGeneralChange} />
+                <Input id="appName" value={generalSettings.appName} onChange={handleGeneralChange} placeholder="Contoh: Si Abon" />
+                <p className="text-xs text-slate-500">
+                  Nama singkat shortcut di layar depan HP: <span className="font-medium text-slate-700 dark:text-slate-300">{computeShortName(generalSettings.appName)}</span>
+                </p>
               </div>
               <div className="grid gap-2">
-                <Label htmlFor="appLogo">Logo Aplikasi (URL atau Base64)</Label>
-                <div className="flex gap-4 items-start">
-                  {generalSettings.appLogo && (
-                    <div className="w-16 h-16 rounded-md border flex items-center justify-center overflow-hidden bg-slate-50 shrink-0">
-                      <img src={generalSettings.appLogo} alt="Logo" className="max-w-full max-h-full object-contain" />
+                <Label htmlFor="appLogo">Logo &amp; Icon Aplikasi</Label>
+                <div className="flex flex-col sm:flex-row gap-4 items-start">
+                  <div className="flex flex-col items-center gap-1.5 shrink-0">
+                    <div className="w-16 h-16 rounded-2xl border border-slate-200 dark:border-slate-700 flex items-center justify-center overflow-hidden bg-slate-100 dark:bg-slate-800 shadow-sm">
+                      <img
+                        src={
+                          logoCleared
+                            ? '/pwa-192x192.png'
+                            : (generalSettings.appLogo || `/api/app-icon?size=192${brandingVersion ? `&v=${encodeURIComponent(brandingVersion)}` : ''}`)
+                        }
+                        alt="Preview Icon Aplikasi"
+                        className="w-full h-full object-contain"
+                      />
                     </div>
-                  )}
-                  <div className="flex-1 space-y-2">
-                    <Input 
-                      id="appLogo" 
-                      type="file" 
-                      accept=".jpg,.jpeg,.png"
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        if (file) {
+                    <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300 max-w-[80px] truncate text-center">
+                      {computeShortName(generalSettings.appName)}
+                    </span>
+                    <span className="flex items-center gap-1 text-[10px] text-slate-400">
+                      <Smartphone className="h-3 w-3" /> Layar HP
+                    </span>
+                  </div>
+                  <div className="flex-1 w-full space-y-2">
+                    <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-center">
+                      <Input
+                        id="appLogo"
+                        type="file"
+                        accept=".jpg,.jpeg,.png,.webp"
+                        disabled={isProcessingLogo}
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          if (file.size > 2 * 1024 * 1024) {
+                            toast.error("Ukuran file logo maksimal 2MB.");
+                            e.target.value = "";
+                            return;
+                          }
+                          setIsProcessingLogo(true);
                           const reader = new FileReader();
-                          reader.onloadend = () => {
-                            const img = new Image();
-                            img.onload = () => {
-                              const canvas = document.createElement('canvas');
-                              const MAX_WIDTH = 200;
-                              const MAX_HEIGHT = 200;
-                              let width = img.width;
-                              let height = img.height;
-
-                              if (width > height) {
-                                if (width > MAX_WIDTH) {
-                                  height *= MAX_WIDTH / width;
-                                  width = MAX_WIDTH;
-                                }
-                              } else {
-                                if (height > MAX_HEIGHT) {
-                                  width *= MAX_HEIGHT / height;
-                                  height = MAX_HEIGHT;
-                                }
-                              }
-
-                              canvas.width = width;
-                              canvas.height = height;
-                              const ctx = canvas.getContext('2d');
-                              ctx?.drawImage(img, 0, 0, width, height);
-                              const dataUrl = canvas.toDataURL('image/jpeg', 0.7);
-                              setGeneralSettings(prev => ({ ...prev, appLogo: dataUrl }));
-                            };
-                            img.src = reader.result as string;
+                          reader.onloadend = async () => {
+                            try {
+                              const dataUrl = reader.result as string;
+                              const assets = await generateBrandingAssetsFromImage(dataUrl);
+                              setGeneralSettings(prev => ({ ...prev, appLogo: assets.appLogo }));
+                              setPendingPwaIcons(assets.pwaIcons);
+                              setLogoCleared(false);
+                              toast.success("Logo & icon shortcut siap disimpan!");
+                            } catch (err) {
+                              console.error('Failed to process logo:', err);
+                              toast.error("Gagal memproses file gambar logo.");
+                            } finally {
+                              setIsProcessingLogo(false);
+                            }
+                          };
+                          reader.onerror = () => {
+                            setIsProcessingLogo(false);
+                            toast.error("Gagal membaca file gambar.");
                           };
                           reader.readAsDataURL(file);
-                        }
-                      }} 
-                    />
-                    <p className="text-xs text-slate-500">Format yang didukung: JPG, JPEG, PNG. Maksimal 1MB.</p>
+                        }}
+                      />
+                      {generalSettings.appLogo && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="shrink-0 text-rose-600 hover:text-rose-700 hover:bg-rose-50"
+                          onClick={() => {
+                            setGeneralSettings(prev => ({ ...prev, appLogo: "" }));
+                            setPendingPwaIcons(null);
+                            setLogoCleared(true);
+                            const input = document.getElementById('appLogo') as HTMLInputElement | null;
+                            if (input) input.value = "";
+                          }}
+                        >
+                          <Trash2 className="h-4 w-4 mr-1" />
+                          Hapus Logo
+                        </Button>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-500">
+                      {isProcessingLogo
+                        ? "Memproses logo & ukuran icon HP (180px, 192px, 512px)..."
+                        : "Format: PNG, JPG, JPEG, WEBP (maks. 2MB). Logo otomatis dijadikan icon shortcut layar depan HP, favicon, dan header aplikasi."}
+                    </p>
+                    <p className="text-[11px] text-slate-400">
+                      Catatan: Pada Android Chrome, shortcut yang sudah terpasang diperbarui otomatis oleh sistem setelah beberapa waktu (atau langsung berubah jika dihapus lalu dipasang ulang). Pada iOS Safari, hapus lalu tambahkan ulang ke layar utama.
+                    </p>
                   </div>
                 </div>
               </div>
@@ -339,7 +435,7 @@ export default function AdminSettings() {
                 <Input id="mainLocation" value={generalSettings.mainLocation} onChange={handleGeneralChange} placeholder="-7.250445, 112.768845" />
                 <p className="text-xs text-slate-500">Karyawan yang berada dalam radius 100 meter dari koordinat ini dapat melakukan absensi.</p>
               </div>
-              <Button className="mt-4" onClick={handleSaveGeneral} disabled={isSavingGeneral}>
+              <Button className="mt-4" onClick={handleSaveGeneral} disabled={isSavingGeneral || isProcessingLogo}>
                 {isSavingGeneral ? "Menyimpan..." : "Simpan Perubahan"}
               </Button>
             </CardContent>

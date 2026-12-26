@@ -21,6 +21,7 @@ import AdminEmployees from './pages/admin/Employees';
 import AdminSettings from './pages/admin/Settings';
 import { useEffect } from 'react';
 import { syncServerTime } from '@/lib/time';
+import { BRANDING_UPDATED_EVENT, BrandingUpdateDetail, syncDocumentBranding } from '@/lib/branding';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const loginTime = localStorage.getItem('loginTime');
@@ -46,6 +47,32 @@ export default function App() {
 
   useEffect(() => {
     let mounted = true;
+
+    const loadBranding = async () => {
+      try {
+        const res = await fetch('/api/settings');
+        if (res.ok && mounted) {
+          const data = await res.json();
+          syncDocumentBranding({
+            appName: data.generalSettings?.appName,
+            appLogo: data.generalSettings?.appLogo,
+            brandingVersion: data.brandingVersion,
+          });
+        }
+      } catch {
+        // Ignore transient network errors
+      }
+    };
+    loadBranding();
+
+    const handleBrandingUpdated = (e: Event) => {
+      const detail = (e as CustomEvent<BrandingUpdateDetail>).detail;
+      if (detail) {
+        syncDocumentBranding(detail);
+      }
+    };
+    window.addEventListener(BRANDING_UPDATED_EVENT, handleBrandingUpdated);
+
     const initialSync = async () => {
       let success = false;
       while (!success && mounted) {
@@ -64,6 +91,7 @@ export default function App() {
     const interval = setInterval(syncServerTime, 30 * 60 * 1000);
     return () => {
       mounted = false;
+      window.removeEventListener(BRANDING_UPDATED_EVENT, handleBrandingUpdated);
       clearInterval(interval);
     };
   }, []);
